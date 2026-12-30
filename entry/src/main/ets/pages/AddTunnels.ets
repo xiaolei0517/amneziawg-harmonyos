@@ -21,12 +21,20 @@ struct AddTunnels {
   @State configText: string = '';
   @State tunnelName: string = '';
   @State errorMessage: string = '';
+  @State private importing: boolean = false;
+  private disposed: boolean = false;
+
+  aboutToDisappear(): void {
+    this.disposed = true;
+  }
 
   /**
    * Open the system document picker and read the chosen file.
    * Only .conf files are supported for now (.zip bundles later).
    */
   private async importFromFile(): Promise<void> {
+    if (this.importing) return;
+    this.importing = true;
     this.errorMessage = '';
     try {
       const documentPicker = new picker.DocumentViewPicker();
@@ -34,17 +42,23 @@ struct AddTunnels {
       options.maxSelectNumber = 1;
       options.fileSuffixFilters = ['.conf'];
       const result = await documentPicker.select(options);
-      if (result === null || result.length === 0) return;
-      const uri = result[0];
+      if (this.disposed || result === null || result.length === 0) return;
+      const uri: string = result[0];
 
-      const file = fileIo.openSync(uri, fileIo.OpenMode.READ_ONLY);
-      const stat = fileIo.statSync(file.fd);
-      const buffer = new ArrayBuffer(stat.size);
-      fileIo.readSync(file.fd, buffer);
-      fileIo.closeSync(file);
+      const file: fileIo.File = await fileIo.open(uri, fileIo.OpenMode.READ_ONLY);
+      let buffer: ArrayBuffer;
+      let bytesRead: number;
+      try {
+        const stat: fileIo.Stat = await fileIo.stat(file.fd);
+        buffer = new ArrayBuffer(stat.size);
+        bytesRead = await fileIo.read(file.fd, buffer);
+      } finally {
+        await fileIo.close(file);
+      }
+      if (this.disposed) return;
 
       const decoder = util.TextDecoder.create('utf-8');
-      const text = decoder.decodeToString(new Uint8Array(buffer));
+      const text: string = decoder.decodeToString(new Uint8Array(buffer, 0, bytesRead));
 
       // Derive the tunnel name from the file name (strip the .conf suffix).
       let name = uri;
@@ -64,9 +78,12 @@ struct AddTunnels {
       this.configText = text;
       await this.createTunnel(name, text);
     } catch (e) {
+      if (this.disposed) return;
       const err = e as Error;
       this.errorMessage = ErrorMessages.get(err);
       AppLog.error(TAG, 'File import failed: ' + this.errorMessage);
+    } finally {
+      if (!this.disposed) this.importing = false;
     }
   }
 
@@ -236,6 +253,7 @@ struct AddTunnels {
         }
         .width('100%')
         .padding(16)
+        .enabled(!this.importing)
       }
       .layoutWeight(1)
       .align(Alignment.Top)
